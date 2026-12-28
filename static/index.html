@@ -24,6 +24,8 @@
   input, select { width: 100%; } button { cursor: pointer; } button:hover { border-color: var(--lilac); }
   button.main { background: var(--amber); border-color: var(--amber); color: #2a1a00; font-weight: 650; } button.danger { color: var(--bad); }
   button:disabled { opacity: .5; cursor: default; }
+  #auto { width: 74px; min-height: 42px; border-radius: 21px; padding: 0; position: relative; flex: none; } #auto i { position: absolute; top: 5px; left: 5px; width: 30px; height: 30px; border-radius: 50%; background: var(--muted); transition: left .15s; }
+  #auto[aria-checked=true] { background: var(--amber); border-color: var(--amber); } #auto[aria-checked=true] i { left: 37px; background: #2a1a00; }
   :focus-visible { outline: 3px solid var(--lilac); outline-offset: 2px; }
   label { display: grid; gap: 5px; font-size: .9rem; color: var(--muted); }
   label.check { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 1rem; }
@@ -41,7 +43,7 @@
   #folders { display: grid; gap: 4px; max-height: 46vh; overflow: auto; } #folders button { text-align: left; }
   #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 9px; max-width: 92vw; z-index: 5; } #toast:empty { display: none; }
   #lost { display: none; background: #4d3410; padding: 9px 14px; border-radius: 9px; }
-  @media (max-width: 560px) { header .muted { margin-left: 0; width: 100%; } .ep { grid-template-columns: 1fr 80px 100px; } input, select { font-size: 16px; } }
+  @media (max-width: 560px) { #drives .grow { flex-basis: 100%; } header .muted { margin-left: 0; width: 100%; } .ep { grid-template-columns: 1fr 80px 100px; } input, select { font-size: 16px; } }
 </style>
 <script defer src="/static/app.js"></script>
 </head>
@@ -49,15 +51,17 @@
 <div class="wrap">
   <header><img src="/static/icon.svg" alt=""><h1>JFRip</h1><p class="muted" id="space"></p></header>
   <div id="lost" role="status">Connection to JFRip lost. Reconnecting.</div>
-  <section><h2>DVD drives</h2><div class="stack" id="drives"></div></section>
+  <section class="card row" id="autoCard"><div class="grow"><h2 style="margin:0" id="autoLabel">Automated mode</h2><p class="muted" id="autoText"></p></div>
+    <button id="auto" role="switch" aria-checked="false" aria-labelledby="autoLabel"><i></i></button></section>
+  <section><div class="row" style="margin-bottom:12px"><h2 class="grow" style="margin:0">DVD drives</h2><button id="findDrives">Look for drives</button></div><div class="stack" id="drives"></div></section>
   <section id="reviewSection" hidden><h2>Needs your help</h2><div class="stack" id="reviews"></div></section>
   <section id="historySection" hidden><h2>Discs</h2><div class="list" id="history"></div></section>
-  <section><div class="row"><h2 class="grow">Your library</h2><button id="rescan">Read it again</button></div>
+  <section><div class="row" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Your library</h2><button id="rescan">Read it again</button></div>
     <p class="muted" style="margin-bottom:12px">JFRip reads your folders and names new files the same way. When you correct a disc, it remembers for next time.</p>
     <div class="list" id="libraries"></div></section>
   <section><h2>Settings</h2><form class="card stack" id="settings">
-    <label class="check"><input type="checkbox" name="automatic"> File a disc automatically when JFRip is sure what it is</label>
-    <label class="check"><input type="checkbox" name="eject"> Open the drive when a disc is copied</label>
+    <label>When JFRip is not sure what a disc is<select name="guess"><option value="">Ask me, and keep going with other discs</option><option value="1">Use the closest match</option></select></label>
+    <label class="check"><input type="checkbox" name="eject"> Open the drive after copying, even when automated mode is off</label>
     <div class="fields">
       <label>Quality<select name="quality"><option value="original">Original DVD quality (fast, 4 to 8 GB)</option><option value="small">Smaller files (H.264, slow, 1 to 2 GB)</option></select></label>
       <label>Skip titles shorter than (minutes)<input name="min_minutes" type="number" min="1" max="120" required></label>

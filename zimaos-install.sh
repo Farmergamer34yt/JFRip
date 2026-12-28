@@ -142,6 +142,9 @@ main() {
 
   say "Loading the DVD drive drivers"
   for module in cdrom sr_mod usb_storage uas; do modprobe "$module" 2>/dev/null || true; done
+  if [ -d /etc/modules-load.d ]; then printf 'cdrom\nsr_mod\n' 2>/dev/null > /etc/modules-load.d/jfrip.conf || true; fi
+  for host in /sys/class/scsi_host/host*/scan; do echo "- - -" 2>/dev/null > "$host" || true; done
+  sleep 2
   if [ ! -d /sys/bus/scsi/drivers/sr ]; then echo "    This system does not seem to have a DVD driver. JFRip will install, but may not see a drive."; fi
 
   say "Downloading $NAME"
@@ -176,7 +179,7 @@ main() {
   base="$SCHEME://localhost:$port"
   wait_ready "$base" || stop "$NAME did not answer. Look at the log with: sudo docker logs $APP"
   say "$NAME is running at $SCHEME://${ip:-localhost}:$port"
-  if ls /dev/sr* >/dev/null 2>&1; then echo "    DVD drive found: $(ls /dev/sr* | tr '\n' ' ')"
+  if ls /dev/sr* >/dev/null 2>&1; then echo "    DVD drives found: $(ls /dev/sr* | tr '\n' ' ')"
   else echo "    No DVD drive is connected yet. Plug one in at any time and JFRip will find it."; fi
   if [ -n "$old" ]; then echo "    The old container is stopped. Once you are happy, remove it with: sudo docker rm $old"; fi
 }

@@ -10,9 +10,12 @@ import re
 import stat
 from pathlib import Path
 
-PATTERNS = os.environ.get("DRIVES", "/host/dev/sr*").split(",")
+PATTERNS = [p for p in os.environ.get("DRIVES", "").split(",") if p]
+DEV, SYS, PROC = (Path(os.environ.get(k, d)) for k, d in (("DEV_DIR", "/host/dev"), ("SYS_DIR", "/sys"), ("PROC_DIR", "/proc")))
+SIMULATE = os.environ.get("SIMULATE") == "1"
+OPTICAL = "5"
 DRIVE_STATUS, EJECT, CLOSE, LOCK, READ_STRUCT = 0x5326, 0x5309, 0x5319, 0x5329, 0x5390
-EMPTY, OPEN, BUSY, READY = "empty", "open", "busy", "ready"
+EMPTY, OPEN, BUSY, READY, BLOCKED = "empty", "open", "busy", "ready", "blocked"
 
 
 class Drive:
@@ -26,7 +29,7 @@ class Drive:
         parts = []
         for part in ("vendor", "model"):
             try:
-                parts.append((Path("/sys/block") / self.name / "device" / part).read_text().strip())
+                parts.append((SYS / "class/block" / self.name / "device" / part).read_text().strip())
             except OSError:
                 pass
         return " ".join(parts) or ("DVD drive" if self.physical else "Disc image")
@@ -41,9 +44,14 @@ class Drive:
     def status(self):
         if not self.physical:
             return READY if os.path.getsize(self.path) else EMPTY
-        return {1: EMPTY, 2: OPEN, 3: BUSY, 4: READY}.get(self._ioctl(DRIVE_STATUS), BUSY)
+        try:
+            return {1: EMPTY, 2: OPEN, 3: BUSY, 4: READY}.get(self._ioctl(DRIVE_STATUS), BUSY)
+        except PermissionError:
+            return BLOCKED
 
     def eject(self):
+        if SIMULATE:
+            open(self.path, "wb").close()
         if self.physical:
             try:
                 self._ioctl(LOCK, 0)
@@ -77,14 +85,35 @@ class Drive:
         return block[40:72].decode("ascii", "replace").strip(), hashlib.sha1(block).hexdigest()
 
 
-def find():
-    out = []
-    for path in sorted({p for pattern in PATTERNS for p in glob.glob(pattern.strip())}):
-        try:
-            out.append(Drive(path))
-        except OSError:
-            continue
-    return out
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def paths():
+    """Every optical drive the server knows about, whatever it is called."""
+    if PATTERNS:
+        return sorted({p for pattern in PATTERNS for p in glob.glob(pattern.strip())})
+    names = {p.name for p in DEV.glob("sr[0-9]*")}
+    names |= {p.name for p in (SYS / "class/block").glob("*") if read(p / "device/type") == OPTICAL}
+    for line in read(PROC / "sys/dev/cdrom/info").splitlines():
+        if line.startswith("drive name:"):
+            names |= set(line.split(":", 1)[1].split())
+    natural = lambda n: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", n)]
+    return [str(DEV / n) for n in sorted(names, key=natural) if (DEV / n).exists()]
+
+
+def missing_driver():
+    """Drives that are plugged in but have no working driver, so they never became usable."""
+    if PATTERNS:
+        return []
+    found = []
+    for device in sorted((SYS / "bus/scsi/devices").glob("*:*:*:*")):
+        if read(device / "type") == OPTICAL and not any((device / "block").glob("*")):
+            found.append(" ".join(filter(None, (read(device / "vendor"), read(device / "model")))) or "DVD drive")
+    return found
 
 
 def can_unlock():

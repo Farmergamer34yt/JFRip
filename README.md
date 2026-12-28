@@ -6,7 +6,8 @@ Put a DVD in. JFRip copies it, works out what it is and files it in your Jellyfi
 
 ![The JFRip dashboard](docs/dashboard.png)
 
-- **Finds the drive by itself**, including USB drives plugged in later, and starts when a disc goes in.
+- **Uses every DVD drive on the server**, all at the same time, including USB drives plugged in later.
+- **Automated mode.** Put a disc in any drive. JFRip copies it, files it and opens the drive for the next one.
 - **Movies and TV shows.** It tells them apart, skips menus, extras and "play all" titles, and numbers episodes from where your last disc ended.
 - **Learns your folders.** It reads your whole library and copies its style: folder names, season folders, episode names, letter folders and ID tags.
 - **Asks when unsure**, and remembers your answer for next time.
@@ -39,6 +40,20 @@ curl -fsSL https://raw.githubusercontent.com/Farmergamer34yt/JFRip/main/zimaos-i
 Choose **+ > Install a customized app > Import** and paste [docker-compose.yml](docker-compose.yml). Change `/DATA/Media` to your own media folder first.
 </details>
 
+## Automated mode
+
+The switch is at the top of the page, and it is on to begin with.
+
+| | On | Off |
+| --- | --- | --- |
+| New disc | Copied straight away | Waits for you to choose **Copy this disc** |
+| When finished | The drive opens | Opens if you ticked that under **Settings** |
+| Disc already copied, locked or unreadable | The drive opens, and the page says why | The page says why |
+
+A disc JFRip is not sure about never holds up the drive. It waits under **Needs your help**. To skip the questions, choose **Use the closest match** under **Settings**, though some discs may then be filed under the wrong name.
+
+TV discs can go in any order. Disc 2 files itself once disc 1 has been filed.
+
 ## How it names files
 
 With an empty library, JFRip uses the layout Jellyfin recommends:
@@ -68,7 +83,8 @@ In Jellyfin, open **Dashboard > API Keys** and make a key. Add it with your Jell
 
 ## If something goes wrong
 
-- **No drive found:** try another USB port, or a powered hub for slim drives. On the server, `ls /dev/sr*` should list it.
+- **No drive found:** try another USB port, or a powered hub for slim drives, then choose **Look for drives**. On the server, `ls /dev/sr*` should list it.
+- **The drive will not open by itself:** press its button. JFRip notices the next disc either way.
 - **Stopped early:** the disc is probably scratched. Clean it and choose **Copy again**.
 - **Wrong episode order:** some discs store episodes out of order. Turn off automatic filing to check each disc first.
 

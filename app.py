@@ -28,7 +28,7 @@ STAGING = MEDIA / ".jfrip"
 STATIC = Path(__file__).parent / "static"
 FFMPEG, FFPROBE = os.environ.get("FFMPEG", "ffmpeg"), os.environ.get("FFPROBE", "ffprobe")
 
-DEFAULTS = {"automatic": True, "eject": True, "quality": "original", "min_minutes": 15, "movie_library": "", "tv_library": "",
+DEFAULTS = {"automatic": True, "eject": True, "guess": False, "quality": "original", "min_minutes": 15, "movie_library": "", "tv_library": "",
             "tmdb_key": "", "jellyfin_url": "", "jellyfin_key": ""}
 SECRETS = ("tmdb_key", "jellyfin_key")
 ACTIVE = ("reading", "copying", "waiting", "converting", "filing")
@@ -67,8 +67,11 @@ class App:
         self.learned = {"labels": {}, "routes": [], **read_json("learned.json", {})}
         self.finder = Finder(self.settings)
         self.drives = {}
+        self.minders = {}
+        self.missing = []
         self.handled = {}
         self.running = {}
+        self.reserved = {}
         self.clients = set()
         self.collection = None
         self.scanning = False
@@ -109,7 +112,8 @@ class App:
                 libraries.append({"kind": l.kind, "path": str(l.path.relative_to(MEDIA)), "count": l.count, "example": self.collection.style(l).example()})
         public = {k: (bool(v) if k in SECRETS else v) for k, v in self.settings.items()}
         return {
-            "drives": [{"name": d["drive"].name, "model": d["drive"].model, "status": d["status"], "job": d.get("job")} for d in self.drives.values()],
+            "drives": [{"name": d["drive"].name, "model": d["drive"].model, "status": d["status"], "job": d.get("job"), "label": d.get("label", ""), "note": d.get("note", "")} for d in self.drives.values()],
+            "missing_driver": self.missing,
             "jobs": [{k: v for k, v in j.items() if k != "work"} for j in reversed(self.jobs[-120:])],
             "libraries": libraries, "scanning": self.scanning, "settings": public, "free": usage.free, "total": usage.total,
             "learned": len(self.learned["labels"]) + len(self.learned["routes"]),
@@ -141,41 +145,89 @@ class App:
 
     # ---------- watching drives ----------
     async def watch(self):
+        """Looks for drives being added or removed. Each drive then gets its own minder, so a stuck one cannot hold up the rest."""
         while True:
             try:
-                for d in await asyncio.to_thread(drives.find):
-                    if d.path not in self.drives:
-                        log.info("Found drive %s (%s)", d.path, d.model)
-                        self.drives[d.path] = {"drive": d, "status": drives.BUSY}
-                        self.changed()
-                for path, entry in list(self.drives.items()):
-                    if path in self.running:
-                        continue
-                    if not os.path.exists(path):
-                        del self.drives[path]
-                        self.handled.pop(path, None)
-                        self.changed()
-                        continue
-                    try:
-                        status = await asyncio.to_thread(entry["drive"].status)
-                    except OSError:
-                        status = drives.BUSY
-                    if status != entry["status"]:
-                        entry["status"] = status
-                        self.changed()
-                    if status in (drives.EMPTY, drives.OPEN):
-                        self.handled.pop(path, None)
-                        entry.pop("job", None)
-                    elif status == drives.READY and path not in self.handled:
-                        self.start(path)
+                await self.find_drives()
             except Exception:
-                log.exception("Drive check failed")
+                log.exception("Drive search failed")
+            await asyncio.sleep(3)
+
+    async def find_drives(self):
+        found = await asyncio.to_thread(drives.paths)
+        for path in found:
+            if path in self.drives:
+                continue
+            try:
+                device = await asyncio.to_thread(drives.Drive, path)
+            except OSError:
+                continue
+            log.info("Found drive %s (%s)", path, device.model)
+            self.drives[path] = {"drive": device, "status": drives.BUSY}
+            self.minders[path] = self.spawn(self.mind(path))
+            self.changed()
+        for path in [p for p in self.drives if p not in found and p not in self.running]:
+            self.minders.pop(path).cancel()
+            self.drives.pop(path)
+            self.handled.pop(path, None)
+            self.changed()
+        missing = await asyncio.to_thread(drives.missing_driver)
+        if missing != self.missing:
+            self.missing = missing
+            self.changed()
+
+    async def mind(self, path):
+        entry = self.drives[path]
+        while True:
+            if path not in self.running:
+                try:
+                    await self.check_drive(path, entry)
+                except Exception:
+                    log.exception("Drive check failed")
             await asyncio.sleep(2)
+
+    async def check_drive(self, path, entry):
+        try:
+            status = await asyncio.to_thread(entry["drive"].status)
+        except OSError:
+            status = drives.BUSY
+        if status != entry["status"]:
+            entry["status"] = status
+            self.changed()
+        if status in (drives.EMPTY, drives.OPEN):
+            self.handled.pop(path, None)
+            entry.pop("job", None)
+            entry.pop("label", None)
+        elif status == drives.READY and path not in self.handled:
+            if self.settings["automatic"]:
+                self.start(path)
+            elif "label" not in entry:
+                try:
+                    label, _ = await asyncio.to_thread(entry["drive"].identity)
+                except OSError:
+                    label = ""
+                entry["label"] = label or "Unnamed disc"
+                entry.pop("note", None)
+                self.changed()
 
     def start(self, path, again=False):
         self.handled[path] = True
+        self.drives[path].pop("note", None)
         self.running[path] = self.spawn(self.process(path, again))
         self.running[path].add_done_callback(lambda _: self.running.pop(path, None))
+
+    async def open_drive(self, entry, note):
+        """Opens the drive for the next disc. Some drives need a moment before they let go."""
+        entry["note"] = note
+        for attempt in range(6):
+            try:
+                await asyncio.to_thread(entry["drive"].eject)
+                self.changed()
+                return
+            except OSError:
+                await asyncio.sleep(1)
+        entry["note"] = f"{note} The drive would not open by itself, so press its button."
+        self.changed()
 
     # ---------- one disc ----------
     async def process(self, path, again):
@@ -188,6 +240,8 @@ class App:
             if done and not again:
                 entry["job"] = done["id"]
                 self.changed()
+                if self.settings["automatic"]:
+                    await self.open_drive(entry, f"{self.name(done)} was already copied. Ready for the next disc.")
                 return
             job.update(disc=disc, label=label)
             self.jobs.append(job)
@@ -210,10 +264,9 @@ class App:
                 finding.cancel()
                 raise
             await finding
-            if self.settings["eject"]:
-                with contextlib.suppress(OSError):
-                    await asyncio.to_thread(device.eject)
             self.spawn(self.finish(job))
+            if self.settings["automatic"] or self.settings["eject"]:
+                await self.open_drive(entry, f"{self.name(job)} is copied. Ready for the next disc.")
         except asyncio.CancelledError:
             self.clear_staging(job)
             job.update(state="cancelled", message="Stopped.")
@@ -226,16 +279,25 @@ class App:
             job.update(state="failed", message=str(exc) if isinstance(exc, RuntimeError) else "The disc could not be read. Clean it and try again.")
             log.exception("Disc failed")
         finally:
+            self.reserved.pop(job["id"], None)
             self.changed(save=True)
+        if job["state"] == "failed" and self.settings["automatic"]:
+            await self.open_drive(entry, f"{job['label'] or 'That disc'} was not copied. {job['message']}")
+
+    @staticmethod
+    def name(job):
+        title = job["match"]["title"] if job.get("match") else job.get("title") or job["label"] or "That disc"
+        return f"{title}, season {job['season']}" if job.get("kind") == "tv" and job.get("season") else title
 
     def clear_staging(self, job):
         shutil.rmtree(STAGING / job["id"], ignore_errors=True)
 
     async def copy(self, job, path):
         need = sum(t["size"] for t in job["titles"]) * (1.7 if self.settings["quality"] == "small" else 1.05)
-        free = shutil.disk_usage(STAGING).free
+        free = shutil.disk_usage(STAGING).free - sum(self.reserved.values())
         if free < need + 1e9:
-            raise Problem(f"Not enough space. This disc needs {need / 1e9:.1f} GB and {free / 1e9:.1f} GB is free.")
+            raise Problem(f"Not enough space. This disc needs {need / 1e9:.1f} GB and {max(0, free) / 1e9:.1f} GB is free.")
+        self.reserved[job["id"]] = need
         folder = STAGING / job["id"]
         folder.mkdir()
         total = sum(t["seconds"] for t in job["titles"])
@@ -324,28 +386,52 @@ class App:
     def label_key(info):
         return safe(info["title"]).lower()
 
-    async def finish(self, job):
+    async def finish(self, job, converted=False):
         """Converts if asked to, then files the disc, or asks for help if anything is uncertain."""
         try:
-            if self.settings["quality"] == "small":
+            if self.settings["quality"] == "small" and not converted:
                 await self.convert(job)
-            if not self.settings["automatic"]:
-                return self.ask(job, "Automatic filing is off.")
+            if not job.get("match") and self.settings["guess"]:
+                self.guess(job)
             if not job.get("match"):
                 return self.ask(job, job.get("lookup_error") or "JFRip is not sure what this disc is.")
-            if job.get("unsure"):
+            if job.get("unsure") and not self.settings["guess"]:
                 return self.ask(job, job["message"] or "This disc is unusual, so check it before it is filed.")
-            await self.rescan()
-            if job["kind"] == "tv":
-                reason = await self.number_episodes(job)
-                if reason:
-                    return self.ask(job, reason)
-            await self.place(job)
+            async with self.file_lock:
+                await self.rescan()
+                if job["kind"] == "tv":
+                    reason = await self.number_episodes(job)
+                    if reason:
+                        return self.ask(job, reason)
+                await self.place(job)
+            self.retry_waiting(job)
         except Problem as exc:
             self.ask(job, str(exc))
         except Exception:
             log.exception("Filing failed")
             self.ask(job, "Filing did not work. The copy is safe. Check the details and try again.")
+
+    @staticmethod
+    def guess(job):
+        """Uses the best match when nobody wants to be asked, but only if the name is reasonably close."""
+        best = next(iter(job.get("candidates") or []), None)
+        if best and best["score"] >= 0.75:
+            job.update(match=best, title=best["title"], guessed=True)
+
+    def retry_waiting(self, done):
+        """Discs copied out of order, or in several drives at once, are filed as soon as the one before them is."""
+        for job in self.jobs:
+            if job["state"] == "review" and job.get("needs_disc") and self.same_season(job, done) and job["needs_disc"] == done.get("disc_number"):
+                job.update(state="filing", message="")
+                self.spawn(self.finish_waiting(job))
+
+    async def finish_waiting(self, job):
+        job.pop("needs_disc", None)
+        await self.finish(job, converted=True)
+
+    @staticmethod
+    def same_season(a, b):
+        return bool(a.get("match") and b.get("match")) and a.get("kind") == b.get("kind") == "tv" and a["match"]["title"] == b["match"]["title"] and a.get("season") == b.get("season")
 
     def ask(self, job, reason):
         job.update(state="review", message=reason)
@@ -375,12 +461,17 @@ class App:
             return "The label does not say which season this is."
         hit = self.collection.find("tv", job["match"])
         have = hit[1].episodes.get(season, set()) if hit else set()
+        first = 1
         if disc in (None, 1) and have:
             return f"Season {season} already has episodes, so check which ones these are."
-        if disc and disc > 1 and not have:
-            return f"This is disc {disc}, but the earlier episodes of season {season} are not in your library yet."
+        if disc and disc > 1:
+            before = next((j for j in reversed(self.jobs) if j["state"] == "done" and self.same_season(j, job) and j.get("disc_number") == disc - 1), None)
+            if not before:
+                job["needs_disc"] = disc - 1
+                return f"This is disc {disc}. It files itself once disc {disc - 1} has been filed, or you can number the episodes here."
+            first = max(t["episode"] + t.get("span", 1) for t in before["titles"] if t.get("episode") is not None)
         known = {e["number"]: e for e in await self.finder.episodes(job["match"], season)}
-        number = max(have, default=0) + 1
+        number = first
         for t in job["titles"]:
             t["episode"] = number
             number += t.get("span", 1)
@@ -455,15 +546,16 @@ class App:
         return path
 
     async def place(self, job, library=None):
-        async with self.file_lock:
-            target, moves = self.plan(job, library)
-            job["state"] = "filing"
-            self.changed()
-            await asyncio.to_thread(self.move, job, target.path, moves)
-            job.update(state="done", message="", library=str(target.path.relative_to(MEDIA)), files=[str(d.relative_to(MEDIA)) for _, d in moves], finished=int(time.time()))
-            job.pop("candidates", None)
-            self.clear_staging(job)
-            log.info("Filed %s in %s", job["match"]["title"], moves[0][1].parent)
+        """Moves the files into the library. The caller holds file_lock."""
+        target, moves = self.plan(job, library)
+        job["state"] = "filing"
+        self.changed()
+        await asyncio.to_thread(self.move, job, target.path, moves)
+        job.update(state="done", message="", library=str(target.path.relative_to(MEDIA)), files=[str(d.relative_to(MEDIA)) for _, d in moves], finished=int(time.time()))
+        for key in ("candidates", "needs_disc"):
+            job.pop(key, None)
+        self.clear_staging(job)
+        log.info("Filed %s in %s", job["match"]["title"], moves[0][1].parent)
         self.changed(save=True)
         self.spawn(self.rescan())
         self.spawn(self.tell_jellyfin())
@@ -664,7 +756,9 @@ async def job_file(request):
         raise Problem("This disc is already being filed.")
     job.update(fixed)
     try:
-        await state.place(job, library)
+        async with state.file_lock:
+            await state.rescan()
+            await state.place(job, library)
     except Problem:
         state.ask(job, job.get("message") or "Check this disc and file it.")
         raise
@@ -673,13 +767,14 @@ async def job_file(request):
         state.ask(job, "Filing did not work. The copy is safe.")
         raise Problem("The files could not be moved. Check that JFRip can write to that folder.")
     state.learn(job, library)
+    state.retry_waiting(job)
     return reply(files=job["files"])
 
 
 async def save_settings(request):
     data = await request.json()
     new = dict(state.settings)
-    for k in ("automatic", "eject"):
+    for k in ("automatic", "eject", "guess"):
         if k in data:
             new[k] = bool(data[k])
     if "quality" in data:
@@ -712,6 +807,11 @@ async def folders(request):
     except OSError:
         raise Problem("That folder cannot be opened.")
     return reply(path="" if here == MEDIA else str(here.relative_to(MEDIA)), folders=names)
+
+
+async def find_drives(request):
+    await state.find_drives()
+    return reply(count=len(state.drives))
 
 
 async def rescan(request):
@@ -752,7 +852,7 @@ def make_app():
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([
         web.get("/", index), web.get("/api/health", health), web.get("/api/events", events),
-        web.post(r"/api/drives/{name}/{action:eject|copy}", drive_action), web.post("/api/jobs/{id}/stop", job_stop),
+        web.post("/api/drives", find_drives), web.post(r"/api/drives/{name}/{action:eject|copy}", drive_action), web.post("/api/jobs/{id}/stop", job_stop),
         web.delete("/api/jobs/{id}", job_remove), web.post("/api/jobs/{id}/file", job_file), web.post("/api/search", search),
         web.post("/api/settings", save_settings), web.get("/api/folders", folders), web.post("/api/rescan", rescan), web.post("/api/forget", forget),
         web.static("/static/", STATIC)])

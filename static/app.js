@@ -21,7 +21,7 @@ async function api(method, url, body) {
 }
 const ask = (question, fn) => () => { if (confirm(question)) fn(); };
 
-const STATUS = { empty: 'No disc', open: 'Drive is open', busy: 'Getting ready', ready: 'Disc in the drive' };
+const STATUS = { empty: 'No disc', open: 'Drive is open', busy: 'Getting ready', ready: 'Disc in the drive', blocked: 'No access' };
 const WORK = { reading: 'Reading the disc', copying: 'Copying', waiting: 'Waiting to convert', converting: 'Converting', filing: 'Filing' };
 const name = (j) => (j.match ? `${j.match.title}${j.match.year ? ` (${j.match.year})` : ''}` : j.title || j.label || 'Unnamed disc') + (j.kind === 'tv' && j.season != null ? `, season ${j.season}` : '');
 const gb = (n) => `${(n / 1e9).toFixed(n < 1e11 ? 1 : 0)} GB`;
@@ -33,21 +33,32 @@ function progress(j) {
     h('p', { className: 'muted' }, j.state === 'copying' || j.state === 'converting' ? `${WORK[j.state]}, ${pct}%${j.eta ? `, ${time(j.eta)}` : ''}` : WORK[j.state]));
 }
 
+function drawAuto() {
+  const on = S.settings.automatic;
+  $('auto').setAttribute('aria-checked', String(on));
+  $('autoText').textContent = on ? 'On. Put a disc in any drive. JFRip copies it, files it and opens the drive for the next one.' : 'Off. JFRip waits for you to choose Copy this disc.';
+}
+$('auto').onclick = () => api('POST', '/api/settings', { automatic: !S.settings.automatic });
+$('findDrives').onclick = async () => { const d = await api('POST', '/api/drives'); if (d) toast(d.count ? `${d.count} ${d.count === 1 ? 'drive' : 'drives'} found` : 'No DVD drives found'); };
+
 function drawDrives() {
-  if (!S.drives.length) {
-    $('drives').replaceChildren(h('div', { className: 'card' }, h('h3', {}, 'No DVD drive found'), h('p', { className: 'muted' }, 'Plug one in and it appears here by itself. If it does not, check that the drive has enough power and try another USB port.')));
-    return;
-  }
-  $('drives').replaceChildren(...S.drives.map((d) => {
+  const cards = S.drives.map((d) => {
     const j = S.jobs.find((x) => x.id === d.job);
     const busy = j && (j.state === 'reading' || j.state === 'copying');
     const post = (what) => () => api('POST', `/api/drives/${d.name}/${what}`);
+    const waiting = d.status === 'ready' && !j;
+    const text = d.status === 'blocked' ? 'JFRip is not allowed to use this drive. Run the installer again on the server to fix it.' : d.note
+      || (j && ({ done: 'Copied and filed.', review: 'Copied. It needs your help below.', failed: j.message, cancelled: 'Stopped.' }[j.state] || WORK[j.state]));
     return h('div', { className: 'card stack' }, h('div', { className: 'row' },
-      h('div', { className: 'grow' }, h('h3', {}, j ? name(j) : STATUS[d.status]), h('p', { className: 'muted' }, d.model)),
+      h('div', { className: 'grow' }, h('h3', {}, j ? name(j) : waiting && d.label ? d.label : STATUS[d.status]), h('p', { className: 'muted' }, `${d.model} (${d.name})`)),
       busy ? h('button', { className: 'danger', onclick: ask('Stop copying this disc?', () => api('POST', `/api/jobs/${j.id}/stop`)) }, 'Stop')
-        : [d.status === 'ready' && j && h('button', { onclick: post('copy') }, 'Copy again'), h('button', { onclick: post('eject') }, 'Open drive')]),
-    busy ? progress(j) : j && h('p', { className: j.state === 'failed' ? 'bad' : 'muted' }, { done: 'Copied and filed.', review: 'Copied. It needs your help below.', failed: j.message, cancelled: 'Stopped.' }[j.state] || WORK[j.state]));
-  }));
+        : [waiting && !S.settings.automatic && h('button', { className: 'main', onclick: post('copy') }, 'Copy this disc'), d.status === 'ready' && j && h('button', { onclick: post('copy') }, 'Copy again'),
+          d.status !== 'blocked' && d.status !== 'open' && h('button', { onclick: post('eject') }, 'Open drive')]),
+    busy ? progress(j) : text && h('p', { className: j?.state === 'failed' || d.status === 'blocked' ? 'bad' : 'muted' }, text));
+  });
+  for (const m of S.missing_driver) cards.push(h('div', { className: 'card' }, h('h3', {}, m), h('p', { className: 'bad' }, 'This drive is plugged in, but the server has not loaded its driver. Run the JFRip installer again, or restart the server.')));
+  if (!cards.length) cards.push(h('div', { className: 'card' }, h('h3', {}, 'No DVD drive found'), h('p', { className: 'muted' }, 'Plug one in and it appears here by itself. If it does not, check that the drive has enough power and try another USB port.')));
+  $('drives').replaceChildren(...cards);
 }
 
 // A review form is built once per disc, so live updates never wipe what someone is typing.
@@ -56,7 +67,7 @@ function reviewForm(j) {
   let kind = j.kind || 'movie';
   let match = j.match || j.candidates?.[0] || null;
   let results = j.candidates || [];
-  if (match && !results.some((r) => r.id === match.id)) results = [match, ...results];
+  if (match && !results.some((r) => String(r.id) === String(match.id))) results = [match, ...results];
   const box = h('div', { className: 'card stack review' });
   const kindSel = h('select', { onchange: () => { kind = kindSel.value; results = []; match = null; draw(); find(); } }, h('option', { value: 'movie' }, 'Movie'), h('option', { value: 'tv' }, 'TV show'));
   kindSel.value = kind;
@@ -160,7 +171,7 @@ function fillSettings() {
     if (!f[k]) continue;
     if (f[k].type === 'checkbox') f[k].checked = v;
     else if (f[k].type === 'password') f[k].placeholder = v ? 'Saved. Type a new one to replace it, or - to remove it' : '';
-    else f[k].value = v;
+    else f[k].value = k === 'guess' ? (v ? '1' : '') : v;
   }
 }
 $('settings').onsubmit = async (e) => {
@@ -197,7 +208,7 @@ function connect() {
   ws.onmessage = (e) => {
     S = JSON.parse(e.data);
     $('space').textContent = `${gb(S.free)} free of ${gb(S.total)}`;
-    drawDrives(); drawReviews(); drawHistory(); drawLibraries(); fillSettings();
+    drawAuto(); drawDrives(); drawReviews(); drawHistory(); drawLibraries(); fillSettings();
   };
   ws.onclose = () => { $('lost').style.display = 'block'; setTimeout(connect, wait); wait = Math.min(8000, wait * 2); };
 }
