@@ -2,7 +2,29 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import os
+import random
+
+import pytest
+
+import library
 from library import Collection, normal, safe
+
+
+@pytest.fixture(autouse=True, params=["forwards", "backwards", 1, 2, 3])
+def listing_order(request, monkeypatch):
+    """Disks list files in different orders. The result must not depend on it."""
+    walk = os.walk
+
+    def shuffled(*args, **kwargs):
+        for here, dirs, files in walk(*args, **kwargs):
+            for names in (dirs, files):
+                names.sort(reverse=request.param == "backwards")
+                if isinstance(request.param, int):
+                    random.Random(request.param).shuffle(names)
+            yield here, dirs, files
+
+    monkeypatch.setattr(library.os, "walk", shuffled)
 
 MATRIX = {"title": "The Matrix", "year": 1999, "tmdb": "603", "imdb": "tt0133093", "genres": ["Action"]}
 OFFICE = {"title": "The Office", "year": 2005, "tmdb": "2316", "tvdb": "73244", "genres": ["Comedy"]}

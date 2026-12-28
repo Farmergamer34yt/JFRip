@@ -141,6 +141,7 @@ def scan(root, limit=400_000):
     for current, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "@", "$")) and d.lower() not in EXTRAS)
         here = Path(current)
+        files.sort()
         seen += len(files)
         if seen > limit:
             break
@@ -235,7 +236,10 @@ def merge_nested(libraries):
 
 
 def top(counter, default):
-    return counter.most_common(1)[0][0] if counter else default
+    """The most common value. A tie goes to the default, then to the fuller style, never to chance."""
+    if not counter:
+        return default
+    return max(counter, key=lambda k: (counter[k], k == default, sum(x is not None for x in k) if isinstance(k, tuple) else 0, str(k)))
 
 
 class Style:
