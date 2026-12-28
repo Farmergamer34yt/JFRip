@@ -1,0 +1,45 @@
+name: jfrip
+services:
+  jfrip:
+    image: ghcr.io/farmergamer34yt/jfrip:latest
+    container_name: jfrip
+    restart: unless-stopped
+    init: true
+    ports:
+      - "8490:8490"
+    environment:
+      TZ: America/Denver
+    volumes:
+      - type: bind
+        source: /DATA/AppData/jfrip
+        target: /config
+      - type: bind
+        source: /DATA/Media
+        target: /media
+      - type: bind
+        source: /dev
+        target: /host/dev
+        read_only: true
+    device_cgroup_rules:
+      - "b 11:* rmw"
+    security_opt:
+      - no-new-privileges:true
+
+x-casaos:
+  id: com.farmergamer34yt.jfrip
+  main: jfrip
+  architectures:
+    - amd64
+  title:
+    en_us: JFRip
+  tagline:
+    en_us: Copies your DVDs into Jellyfin
+  description:
+    en_us: Put a DVD in and JFRip copies it, works out what it is and files it in your library, following the way your folders are already organised.
+  category: Media
+  author: Farmergamer34yt
+  developer: Farmergamer34yt
+  icon: https://raw.githubusercontent.com/Farmergamer34yt/JFRip/main/static/icon.png
+  scheme: http
+  port_map: "8490"
+  index: /
