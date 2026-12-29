@@ -248,7 +248,7 @@ class App:
             entry["job"] = job["id"]
             self.changed()
             if await asyncio.to_thread(device.locked) and not drives.can_unlock():
-                raise Problem("This disc is copy-protected. JFRip can only copy discs that are not locked. The README explains your options.")
+                log.warning("This disc is copy-protected and libdvdcss is missing. Attempting rip anyway...")
             inner, titles = await drives.titles(path, SCALE)
             job["label"] = label or inner
             info = parse_label(job["label"])
