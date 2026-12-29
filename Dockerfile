@@ -23,7 +23,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CONFIG_DIR=/config \
     MEDIA_DIR=/media \
     PORT=8490
-RUN apt-get update && apt-get install -y --no-install-recommends lsdvd tzdata && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends lsdvd tzdata libdvdcss4 && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /opt/ffmpeg/bin /opt/ffmpeg/bin
 COPY --from=ffmpeg /opt/ffmpeg/lib /opt/ffmpeg/lib
 RUN ffmpeg -hide_banner -demuxers | grep -q dvdvideo && command -v lsdvd
