@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -29,8 +30,8 @@ STATIC = Path(__file__).parent / "static"
 FFMPEG, FFPROBE = os.environ.get("FFMPEG", "ffmpeg"), os.environ.get("FFPROBE", "ffprobe")
 
 DEFAULTS = {"automatic": True, "eject": True, "guess": False, "quality": "original", "min_minutes": 15, "movie_library": "", "tv_library": "",
-            "tmdb_key": "", "jellyfin_url": "", "jellyfin_key": ""}
-SECRETS = ("tmdb_key", "jellyfin_key")
+            "tmdb_key": "", "jellyfin_url": "", "jellyfin_key": "", "notify_url": ""}
+SECRETS = ("tmdb_key", "jellyfin_key", "notify_url")
 ACTIVE = ("reading", "copying", "waiting", "converting", "filing")
 
 
@@ -63,7 +64,10 @@ class App:
         STAGING.mkdir(parents=True, exist_ok=True)
         (STAGING / ".ignore").touch()
         self.settings = {**DEFAULTS, **read_json("settings.json", {})}
-        self.jobs = read_json("jobs.json", [])
+        self.jobs = read_json("jobs.json", None)
+        known = self.jobs is not None
+        self.jobs = self.jobs or []
+        self.stats = {"discs": 0, "bytes": 0, "movies": 0, "episodes": 0, **read_json("stats.json", {})}
         self.learned = {"labels": {}, "routes": [], **read_json("learned.json", {})}
         self.finder = Finder(self.settings)
         self.drives = {}
@@ -83,8 +87,27 @@ class App:
             if job["state"] in ("reading", "copying"):
                 self.clear_staging(job)
                 job.update(state="failed", message="JFRip was restarted before this disc finished. Put the disc in again.")
+            elif job["state"] in ("waiting", "converting"):
+                job.update(state="waiting", message="")
             elif job["state"] in ACTIVE:
                 job.update(state="review", message="JFRip was restarted. Check this disc and file it.")
+
+        if known:
+            self.sweep_staging()
+
+    def sweep_staging(self):
+        """Deletes half-made copies that no disc in the list points to. They can be several gigabytes each."""
+        keep = {j["id"] for j in self.jobs}
+        for folder in STAGING.iterdir():
+            if folder.is_dir() and re.fullmatch(r"[0-9a-f]{10}", folder.name) and folder.name not in keep:
+                log.info("Deleting an unfinished copy left in %s", folder)
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def resume(self):
+        """Carries on with discs that were waiting to be converted when JFRip stopped."""
+        for job in self.jobs:
+            if job["state"] == "waiting":
+                self.spawn(self.finish(job))
 
     def spawn(self, coro):
         task = asyncio.create_task(coro)
@@ -95,8 +118,23 @@ class App:
     # ---------- state ----------
     def changed(self, save=False):
         if save:
-            write_json("jobs.json", self.jobs[-300:])
+            self.save_jobs()
         self.dirty.set()
+
+    def save_jobs(self):
+        """Keeps the newest 300 discs, and every disc that still has a copy waiting to be filed."""
+        recent = {id(j) for j in self.jobs[-300:]}
+        self.jobs = [j for j in self.jobs if id(j) in recent or j["state"] in ("review", *ACTIVE)]
+        write_json("jobs.json", self.jobs)
+
+    def count(self, job, sign):
+        """Adds a filed disc to the totals, or takes it away again."""
+        filed = [t for t in job["titles"] if t.get("dest")]
+        self.stats["discs"] += sign
+        self.stats["bytes"] += sign * sum(t["bytes"] for t in filed)
+        self.stats["movies" if job["kind"] == "movie" else "episodes"] += sign * sum(t.get("span", 1) if job["kind"] == "tv" else 1 for t in filed)
+        self.stats = {k: max(0, v) for k, v in self.stats.items()}
+        write_json("stats.json", self.stats)
 
     def job(self, job_id):
         job = next((j for j in self.jobs if j["id"] == job_id), None)
@@ -114,7 +152,8 @@ class App:
         return {
             "drives": [{"name": d["drive"].name, "model": d["drive"].model, "status": d["status"], "job": d.get("job"), "label": d.get("label", ""), "note": d.get("note", "")} for d in self.drives.values()],
             "missing_driver": self.missing,
-            "jobs": [{k: v for k, v in j.items() if k != "work"} for j in reversed(self.jobs[-120:])],
+            "jobs": [{k: v for k, v in j.items() if k != "work"} for i, j in reversed(list(enumerate(self.jobs, 120 - len(self.jobs)))) if i >= 0 or j["state"] == "review"],
+            "stats": self.stats,
             "libraries": libraries, "scanning": self.scanning, "settings": public, "free": usage.free, "total": usage.total,
             "learned": len(self.learned["labels"]) + len(self.learned["routes"]),
         }
@@ -246,9 +285,9 @@ class App:
             job.update(disc=disc, label=label)
             self.jobs.append(job)
             entry["job"] = job["id"]
-            self.changed()
+            self.changed(save=True)
             if await asyncio.to_thread(device.locked) and not drives.can_unlock():
-                log.warning("This disc is copy-protected and libdvdcss is missing. Attempting rip anyway...")
+                raise Problem("This disc is copy-protected. JFRip can only copy discs that are not locked. The README explains more.")
             inner, titles = await drives.titles(path, SCALE)
             job["label"] = label or inner
             info = parse_label(job["label"])
@@ -281,6 +320,8 @@ class App:
         finally:
             self.reserved.pop(job["id"], None)
             self.changed(save=True)
+        if job["state"] == "failed":
+            self.tell(f"{job['label'] or 'A disc'} was not copied. {job['message']}")
         if job["state"] == "failed" and self.settings["automatic"]:
             await self.open_drive(entry, f"{job['label'] or 'That disc'} was not copied. {job['message']}")
 
@@ -436,6 +477,8 @@ class App:
     def ask(self, job, reason):
         job.update(state="review", message=reason)
         self.changed(save=True)
+        if not job.get("needs_disc"):
+            self.tell(f"{self.name(job)} needs your help. {reason}")
 
     async def convert(self, job):
         job.update(state="waiting", progress=0)
@@ -444,6 +487,9 @@ class App:
             job["state"] = "converting"
             total, done = sum(t["seconds"] for t in job["titles"]), 0.0
             for t in job["titles"]:
+                if t.get("small"):
+                    done += t["seconds"]
+                    continue
                 source = STAGING / job["id"] / t["file"]
                 out = source.with_suffix(".small.mkv")
                 await self.ffmpeg(job, ["-i", str(source)], ["-map", "0", "-c", "copy", "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-vf", "bwdif=mode=send_frame:deint=interlaced"], out, done, total)
@@ -452,7 +498,9 @@ class App:
                 else:
                     out.unlink(missing_ok=True)
                     log.warning("Converting title %s failed, so the original was kept.", t["ix"])
+                t["small"] = True
                 done += t["seconds"]
+                self.changed(save=True)
 
     async def number_episodes(self, job):
         """Continues from the last episode already in the library. Returns a reason if that would be a guess."""
@@ -551,7 +599,10 @@ class App:
         job["state"] = "filing"
         self.changed()
         await asyncio.to_thread(self.move, job, target.path, moves)
-        job.update(state="done", message="", library=str(target.path.relative_to(MEDIA)), files=[str(d.relative_to(MEDIA)) for _, d in moves], finished=int(time.time()))
+        for t, dest in moves:
+            t.update(dest=str(dest.relative_to(MEDIA)), bytes=dest.stat().st_size)
+        self.count(job, 1)
+        job.update(state="done", message="", library=str(target.path.relative_to(MEDIA)), files=[str(d.relative_to(MEDIA)) for _, d in moves], finished=int(time.time()), undo=True)
         for key in ("candidates", "needs_disc"):
             job.pop(key, None)
         self.clear_staging(job)
@@ -559,6 +610,68 @@ class App:
         self.changed(save=True)
         self.spawn(self.rescan())
         self.spawn(self.tell_jellyfin())
+        self.tell(f"{self.name(job)} is in your library.")
+
+    async def undo(self, job):
+        """Takes a filed disc back out of the library so it can be filed again. The caller holds file_lock."""
+        titles = [t for t in job["titles"] if t.get("dest")]
+        paths = [(self.inside(t["dest"]), STAGING / job["id"] / t["file"], t) for t in titles]
+        for path, _, t in paths:
+            if not path.is_file() or path.stat().st_size != t["bytes"]:
+                raise Problem(f"{t['dest']} was moved, changed or deleted, so this cannot be undone here.")
+        library = self.inside(job["library"])
+        await asyncio.to_thread(self.take_back, [p[:2] for p in paths], library)
+        self.count(job, -1)
+        for t in titles:
+            t.pop("dest"), t.pop("bytes")
+        job["titles"] = titles
+        for key in ("files", "library", "finished", "undo", "guessed"):
+            job.pop(key, None)
+        # The answer that put it there was wrong, so do not use it again for the next disc.
+        if self.learned["labels"].pop(self.label_key(parse_label(job["label"])), None):
+            write_json("learned.json", self.learned)
+        job.update(state="review", message="Taken back out of your library. Correct the details and file it again.")
+        self.changed(save=True)
+        self.spawn(self.rescan())
+        self.spawn(self.tell_jellyfin())
+
+    @staticmethod
+    def take_back(paths, library):
+        moved = []
+        try:
+            for path, staged in paths:
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(path, staged)
+                moved.append((path, staged))
+        except OSError:
+            for path, staged in moved:
+                shutil.move(staged, path)
+            raise
+        for folder in {p.parent for p, _ in paths}:
+            while folder != library and folder.is_relative_to(library):
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+                folder = folder.parent
+
+    def tell(self, text):
+        if self.settings["notify_url"]:
+            self.spawn(self.notify(text))
+
+    async def notify(self, text):
+        """Sends a message to a Discord webhook, or as plain text to ntfy and similar services."""
+        url = self.settings["notify_url"]
+        discord = re.match(r"https://(\w+\.)?discord(app)?\.com/api/webhooks/", url)
+        body = {"json": {"content": text[:1900], "allowed_mentions": {"parse": []}}} if discord else {"data": text.encode(), "headers": {"Title": "JFRip", "Content-Type": "text/plain; charset=utf-8"}}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
+                async with s.post(url, **body) as r:
+                    r.raise_for_status()
+            return True
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            log.warning("The notification could not be sent: %s", type(exc).__name__)
+            return False
 
     def move(self, job, library, moves):
         parent = library
@@ -699,6 +812,36 @@ async def job_remove(request):
     return reply()
 
 
+async def job_undo(request):
+    job = state.job(request.match_info["id"])
+    async with state.file_lock:
+        if job["state"] != "done" or not job.get("undo"):
+            raise Problem("This disc cannot be undone.")
+        try:
+            await state.undo(job)
+        except OSError:
+            log.exception("Undo failed")
+            raise Problem("The files could not be moved. Check that JFRip can write to that folder.")
+    return reply()
+
+
+async def notify_test(request):
+    if not state.settings["notify_url"]:
+        raise Problem("Save a notification address first.")
+    if not await state.notify("This is a test from JFRip."):
+        raise Problem("The message could not be sent. Check the address.")
+    return reply()
+
+
+async def metrics(request):
+    """Totals in the format Prometheus reads."""
+    usage = await asyncio.to_thread(shutil.disk_usage, MEDIA)
+    values = [("discs_filed", "Discs filed in the library", state.stats["discs"]), ("filed_bytes", "Size of everything filed", state.stats["bytes"]),
+              ("discs_waiting", "Discs that need help", sum(j["state"] == "review" for j in state.jobs)), ("discs_active", "Discs being worked on", sum(j["state"] in ACTIVE for j in state.jobs)),
+              ("drives", "DVD drives connected", len(state.drives)), ("media_free_bytes", "Free space in the media folder", usage.free)]
+    return web.Response(text="".join(f"# HELP jfrip_{n} {d}\n# TYPE jfrip_{n} gauge\njfrip_{n} {v}\n" for n, d, v in values), headers={"Content-Type": "text/plain; version=0.0.4; charset=utf-8"})
+
+
 async def search(request):
     data = await request.json()
     kind = "tv" if data["kind"] == "tv" else "movie"
@@ -789,6 +932,8 @@ async def save_settings(request):
         if url and not url.startswith(("http://", "https://")):
             raise Problem("The Jellyfin address needs to start with http:// or https://")
         new["jellyfin_url"] = url
+    if data.get("notify_url") and not str(data["notify_url"]).strip().startswith(("http://", "https://")):
+        raise Problem("The notification address needs to start with http:// or https://")
     for k in SECRETS:
         if data.get(k):
             new[k] = str(data[k]).strip()
@@ -837,13 +982,14 @@ async def health(request):
 async def lifecycle(app):
     global state
     state = App()
+    state.resume()
     tasks = [asyncio.create_task(state.broadcast()), asyncio.create_task(state.rescan()), asyncio.create_task(state.watch())]
     log.info("Media folder: %s. Open http://<this server>:%s", MEDIA, PORT)
     yield
     for task in [*tasks, *state.running.values()]:
         task.cancel()
     await asyncio.gather(*tasks, *state.running.values(), return_exceptions=True)
-    write_json("jobs.json", state.jobs[-300:])
+    state.save_jobs()
     await state.finder.close()
 
 
@@ -853,6 +999,7 @@ def make_app():
     app.add_routes([
         web.get("/", index), web.get("/api/health", health), web.get("/api/events", events),
         web.post("/api/drives", find_drives), web.post(r"/api/drives/{name}/{action:eject|copy}", drive_action), web.post("/api/jobs/{id}/stop", job_stop),
+        web.post("/api/jobs/{id}/undo", job_undo), web.post("/api/notify", notify_test), web.get("/metrics", metrics),
         web.delete("/api/jobs/{id}", job_remove), web.post("/api/jobs/{id}/file", job_file), web.post("/api/search", search),
         web.post("/api/settings", save_settings), web.get("/api/folders", folders), web.post("/api/rescan", rescan), web.post("/api/forget", forget),
         web.static("/static/", STATIC)])

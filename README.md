@@ -2,6 +2,8 @@
 
 # JFRip
 
+[![Build and publish](https://github.com/Farmergamer34yt/JFRip/actions/workflows/docker-image.yml/badge.svg)](https://github.com/Farmergamer34yt/JFRip/actions/workflows/docker-image.yml)
+
 Put a DVD in. JFRip copies it, works out what it is and files it in your Jellyfin library, named the way your library already is.
 
 ![The JFRip dashboard](docs/dashboard.png)
@@ -11,6 +13,8 @@ Put a DVD in. JFRip copies it, works out what it is and files it in your Jellyfi
 - **Movies and TV shows.** It tells them apart, skips menus, extras and "play all" titles, and numbers episodes from where your last disc ended.
 - **Learns your folders.** It reads your whole library and copies its style: folder names, season folders, episode names, letter folders and ID tags.
 - **Asks when unsure**, and remembers your answer for next time.
+- **Undo.** Filed under the wrong name? One button takes the disc back out of your library so you can correct it, without copying it again.
+- **Notifications** to Discord or ntfy when a disc is filed, fails or needs your help.
 - **Never replaces a file** you already have.
 - **Original quality**, with every language, subtitle and chapter, or smaller H.264 files if you prefer.
 
@@ -81,11 +85,39 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 In Jellyfin, open **Dashboard > API Keys** and make a key. Add it with your Jellyfin address under **Settings** in JFRip.
 
+## Notifications
+
+Under **Settings**, add a Discord webhook or an [ntfy](https://ntfy.sh) topic address, such as `https://ntfy.sh/your-topic`. Save, then choose **Send a test message**. Messages include disc titles, and anyone who knows an ntfy.sh topic name can read it, so pick one that is hard to guess.
+
+## Monitoring
+
+`http://SERVER_IP:8490/metrics` has totals for Prometheus: discs filed, bytes filed, discs waiting, drives connected and free space. Totals start counting from the version that added them.
+
 ## If something goes wrong
 
 - **No drive found:** try another USB port, or a powered hub for slim drives, then choose **Look for drives**. On the server, `ls /dev/sr*` should list it.
 - **The drive will not open by itself:** press its button. JFRip notices the next disc either way.
 - **Stopped early:** the disc is probably scratched. Clean it and choose **Copy again**.
 - **Wrong episode order:** some discs store episodes out of order. Turn off automatic filing to check each disc first.
+
+- **JFRip was restarted:** a disc that was being copied needs to go in again, and its half-made copy is deleted. Discs waiting to be converted carry on by themselves.
+
+## How it works
+
+| File | What it does |
+| --- | --- |
+| `app.py` | The web server, the queue, copying, filing and undo |
+| `drive.py` | Finds drives and reads the list of titles on a disc |
+| `identify.py` | Reads disc labels, tells movies from TV, and looks titles up online |
+| `library.py` | Learns how your folders are named and names new files the same way |
+
+It is Python with asyncio and one dependency, aiohttp. The page is plain JavaScript, updated over a WebSocket. FFmpeg is built from source with only the parts JFRip needs.
+
+```bash
+pip install -r requirements.txt pytest
+python -m pytest tests
+```
+
+GitHub runs these tests, then copies a sample DVD with the finished image, before it publishes a version.
 
 There is no password, so keep JFRip on your home network or a VPN.

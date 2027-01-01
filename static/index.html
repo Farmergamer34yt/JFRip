@@ -55,7 +55,7 @@
     <button id="auto" role="switch" aria-checked="false" aria-labelledby="autoLabel"><i></i></button></section>
   <section><div class="row" style="margin-bottom:12px"><h2 class="grow" style="margin:0">DVD drives</h2><button id="findDrives">Look for drives</button></div><div class="stack" id="drives"></div></section>
   <section id="reviewSection" hidden><h2>Needs your help</h2><div class="stack" id="reviews"></div></section>
-  <section id="historySection" hidden><h2>Discs</h2><div class="list" id="history"></div></section>
+  <section id="historySection" hidden><div class="row" style="margin-bottom:12px"><div class="grow"><h2 style="margin:0">Discs</h2><p class="muted" id="stats"></p></div><input id="filter" type="search" placeholder="Find a disc" aria-label="Find a disc" style="max-width:220px"></div><div class="list" id="history"></div></section>
   <section><div class="row" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Your library</h2><button id="rescan">Read it again</button></div>
     <p class="muted" style="margin-bottom:12px">JFRip reads your folders and names new files the same way. When you correct a disc, it remembers for next time.</p>
     <div class="list" id="libraries"></div></section>
@@ -75,7 +75,8 @@
       <label>Jellyfin address (optional)<input name="jellyfin_url" placeholder="http://192.168.1.10:8096"></label>
       <label>Jellyfin API key (optional)<input name="jellyfin_key" type="password" autocomplete="off"></label>
     </div>
-    <div class="row"><button class="main">Save settings</button><button type="button" id="forget">Forget what it learned</button><span class="muted" id="learned"></span></div>
+    <label>Notification address (optional, a Discord webhook or ntfy topic)<input name="notify_url" type="password" autocomplete="off"></label>
+    <div class="row"><button class="main">Save settings</button><button type="button" id="testNotify" hidden>Send a test message</button><button type="button" id="forget">Forget what it learned</button><span class="muted" id="learned"></span></div>
   </form></section>
 </div>
 <dialog id="picker"><div class="stack"><h2 style="margin:0">Choose a folder</h2><p class="path" id="here"></p><div id="folders"></div>
