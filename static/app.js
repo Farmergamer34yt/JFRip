@@ -145,11 +145,17 @@ function drawReviews() {
 }
 
 function drawHistory() {
-  const rows = S.jobs.filter((j) => j.state !== 'review' && j.state !== 'reading' && j.state !== 'copying');
-  $('historySection').hidden = !rows.length;
+  const all = S.jobs.filter((j) => j.state !== 'review' && j.state !== 'reading' && j.state !== 'copying');
+  const words = $('filter').value.trim().toLowerCase();
+  const rows = all.filter((j) => `${name(j)} ${j.label} ${(j.files || []).join(' ')}`.toLowerCase().includes(words));
+  const { discs, movies, episodes, bytes } = S.stats;
+  $('historySection').hidden = !all.length;
+  $('filter').hidden = all.length < 5 && !words;
+  $('stats').textContent = discs ? [`${discs} ${discs === 1 ? 'disc' : 'discs'} filed`, movies && `${movies} ${movies === 1 ? 'movie' : 'movies'}`, episodes && `${episodes} ${episodes === 1 ? 'episode' : 'episodes'}`, gb(bytes)].filter(Boolean).join(' · ') : '';
   $('history').replaceChildren(...rows.slice(0, 40).map((j) => h('div', { className: 'row' }, h('div', { className: 'grow' }, h('h3', {}, name(j)),
     WORK[j.state] ? progress(j) : h('p', { className: j.state === 'failed' ? 'bad' : 'muted' }, j.state === 'done' ? `${j.files.length > 1 ? `${j.files.length} episodes in ` : ''}${j.files.length > 1 ? j.files[0].replace(/\/[^/]*$/, '') : j.files[0]}` : j.message),
     h('p', { className: 'muted' }, new Date(j.created * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))),
+  j.state === 'done' && j.undo && h('button', { 'aria-label': `Undo filing ${name(j)}`, onclick: ask('Take this back out of your library, so you can correct it and file it again?', () => api('POST', `/api/jobs/${j.id}/undo`)) }, 'Undo'),
   !WORK[j.state] && h('button', { 'aria-label': `Remove ${name(j)} from this list`, onclick: ask('Remove this from the list? Files in your library stay where they are.', () => api('DELETE', `/api/jobs/${j.id}`)) }, 'Remove'))));
 }
 
@@ -164,6 +170,7 @@ let filled = false;
 function fillSettings() {
   $('learned').textContent = S.learned ? `${S.learned} ${S.learned === 1 ? 'correction' : 'corrections'} remembered` : '';
   $('forget').hidden = !S.learned;
+  $('testNotify').hidden = !S.settings.notify_url;
   if (filled) return;
   filled = true;
   const f = $('settings').elements;
@@ -185,6 +192,8 @@ $('settings').onsubmit = async (e) => {
   }
   if (await api('POST', '/api/settings', body)) { filled = false; document.querySelectorAll('#settings [type=password]').forEach((x) => { x.value = ''; }); toast('Saved'); }
 };
+$('filter').oninput = () => drawHistory();
+$('testNotify').onclick = async () => { if (await api('POST', '/api/notify')) toast('Test message sent.'); };
 $('rescan').onclick = async () => { if (await api('POST', '/api/rescan')) toast('Your folders have been read again.'); };
 $('forget').onclick = ask('Forget every correction?', () => api('POST', '/api/forget'));
 
